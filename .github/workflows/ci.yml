@@ -276,7 +276,7 @@ jobs:
         run: npm run test:pdf
 
   # Post-CI fallback for the dedicated dependabot-auto-merge.yml workflow -- NOT a
-  # duplicate of it, do not delete as one. That workflow runs on pull_request_target
+  # duplicate of it, do not delete as one. That workflow runs on pull_request
   # at PR open; when its merge call hits a transient GitHub API error this job
   # retries after CI is green. It is the only reason #603 (browserslist 4.28.2 ->
   # 4.28.8, a clean semver-patch) landed: run 33707353450 died on
