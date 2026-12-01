@@ -353,9 +353,14 @@ jobs:
           set -euo pipefail
           hold() {
             echo "::notice::Held for a human: $1"
-            # Disarm an auto-merge an earlier run armed; a gh error fails the job.
-            armed="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
-            if [ "$armed" = true ]; then
+            # One read of head and arming state; a gh error fails the job.
+            state="$(gh pr view "$PR_URL" --json headRefOid,autoMergeRequest --jq '"\(.headRefOid) \(.autoMergeRequest != null)"')"
+            # The PR moved on: the newer push's own runs decide, so leave its arming alone.
+            if [ "${state% *}" != "$HEAD_SHA" ]; then
+              exit 0
+            fi
+            # Disarm an auto-merge that an earlier run armed for this head.
+            if [ "${state#* }" = true ]; then
               gh pr merge --disable-auto "$PR_URL"
             fi
             exit 0
