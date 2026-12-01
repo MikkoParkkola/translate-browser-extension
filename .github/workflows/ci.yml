@@ -301,7 +301,12 @@ jobs:
   # find nothing left to do. Failing there would paint CI red on healthy dependabot
   # runs. It is raised as a warning annotation instead, so a real failure is visible
   # in the run summary rather than buried in a green log.
-  automerge:
+  #
+  # Split in two like the primary: on pull_request this file and its action pins
+  # come from the PR, so fetch-metadata runs in `automerge-metadata` with a
+  # read-only token, and `automerge` holds the write token with no `uses:` steps.
+  # `automerge` also leaves any PR that changes a fetch-metadata pin to a human.
+  automerge-metadata:
     needs: [build-and-test, e2e-web]
     if: |
       always() &&
@@ -311,8 +316,10 @@ jobs:
       (needs.e2e-web.result == 'success' || needs.e2e-web.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
+    outputs:
+      update-type: ${{ steps.meta.outputs.update-type }}
     steps:
       - name: Fetch dependabot metadata
         id: meta
@@ -328,9 +335,28 @@ jobs:
         env:
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
 
+  automerge:
+    needs: automerge-metadata
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      contains(fromJSON('["version-update:semver-minor","version-update:semver-patch"]'),
+        needs.automerge-metadata.outputs.update-type)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
       - name: Enable auto-merge if supported
-        if: ${{ steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor' }}
         run: |
+          set -euo pipefail
+          # gh failing to fetch the patch aborts here, so no merge is attempted.
+          patch_text="$(gh pr diff "$PR_URL")"
+          # Read via <<< rather than a pipeline; with pipefail a grep that quits
+          # early could SIGPIPE its writer and hide the match.
+          if grep -Eq '^[+-].*dependabot/fetch-metadata@' <<< "$patch_text"; then
+            echo "::notice::fetch-metadata pin changed in this PR, so it waits for a person."
+            exit 0
+          fi
           gh pr merge --auto --squash "$PR_URL" \
             && echo "Auto-merge enabled" \
             || echo "::warning::gh pr merge --auto failed for $PR_URL; dependabot-auto-merge.yml may already have merged it, or this needs a human"
