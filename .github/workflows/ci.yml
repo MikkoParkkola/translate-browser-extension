@@ -364,8 +364,8 @@ jobs:
             version-update:semver-patch | version-update:semver-minor) ;;
             *) hold "update type is '${UPDATE_TYPE}'" ;;
           esac
-          # gh failing to fetch the patch aborts here, so no merge is attempted.
-          patch_text="$(gh pr diff "$PR_URL")"
+          # A patch gh cannot fetch also holds: nothing merges, earlier arming is undone.
+          patch_text="$(gh pr diff "$PR_URL")" || hold "the PR diff could not be read"
           # Read via <<< rather than a pipeline; with pipefail a grep that quits
           # early could SIGPIPE its writer and hide the match.
           if grep -Eq '^[+-].*dependabot/fetch-metadata@' <<< "$patch_text"; then
