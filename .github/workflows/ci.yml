@@ -337,10 +337,12 @@ jobs:
 
   automerge:
     needs: automerge-metadata
+    # always(): a skipped e2e-web two levels up would otherwise skip this job too,
+    # even though automerge-metadata (its only direct need) succeeded.
     if: >-
-      github.actor == 'dependabot[bot]' &&
-      contains(fromJSON('["version-update:semver-minor","version-update:semver-patch"]'),
-        needs.automerge-metadata.outputs.update-type)
+      always() &&
+      needs.automerge-metadata.result == 'success' &&
+      github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -349,17 +351,31 @@ jobs:
       - name: Enable auto-merge if supported
         run: |
           set -euo pipefail
+          hold() {
+            echo "::notice::Held for a human: $1"
+            # Disarm an auto-merge an earlier run armed; a gh error fails the job.
+            armed="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+            if [ "$armed" = true ]; then
+              gh pr merge --disable-auto "$PR_URL"
+            fi
+            exit 0
+          }
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch | version-update:semver-minor) ;;
+            *) hold "update type is '${UPDATE_TYPE}'" ;;
+          esac
           # gh failing to fetch the patch aborts here, so no merge is attempted.
           patch_text="$(gh pr diff "$PR_URL")"
           # Read via <<< rather than a pipeline; with pipefail a grep that quits
           # early could SIGPIPE its writer and hide the match.
           if grep -Eq '^[+-].*dependabot/fetch-metadata@' <<< "$patch_text"; then
-            echo "::notice::fetch-metadata pin changed in this PR, so it waits for a person."
-            exit 0
+            hold "it changes a dependabot/fetch-metadata pin"
           fi
-          gh pr merge --auto --squash "$PR_URL" \
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL" \
             && echo "Auto-merge enabled" \
             || echo "::warning::gh pr merge --auto failed for $PR_URL; dependabot-auto-merge.yml may already have merged it, or this needs a human"
         env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UPDATE_TYPE: ${{ needs.automerge-metadata.outputs.update-type }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
