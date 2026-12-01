@@ -276,7 +276,7 @@ jobs:
         run: npm run test:pdf
 
   # Post-CI fallback for the dedicated dependabot-auto-merge.yml workflow -- NOT a
-  # duplicate of it, do not delete as one. That workflow runs on pull_request_target
+  # duplicate of it, do not delete as one. That workflow runs on pull_request
   # at PR open; when its merge call hits a transient GitHub API error this job
   # retries after CI is green. It is the only reason #603 (browserslist 4.28.2 ->
   # 4.28.8, a clean semver-patch) landed: run 33707353450 died on
@@ -301,7 +301,12 @@ jobs:
   # find nothing left to do. Failing there would paint CI red on healthy dependabot
   # runs. It is raised as a warning annotation instead, so a real failure is visible
   # in the run summary rather than buried in a green log.
-  automerge:
+  #
+  # Split in two like the primary: on pull_request this file and its action pins
+  # come from the PR, so fetch-metadata runs in `automerge-metadata` with a
+  # read-only token, and `automerge` holds the write token with no `uses:` steps.
+  # `automerge` also leaves any PR that changes a fetch-metadata pin to a human.
+  automerge-metadata:
     needs: [build-and-test, e2e-web]
     if: |
       always() &&
@@ -311,8 +316,10 @@ jobs:
       (needs.e2e-web.result == 'success' || needs.e2e-web.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
+    outputs:
+      update-type: ${{ steps.meta.outputs.update-type }}
     steps:
       - name: Fetch dependabot metadata
         id: meta
@@ -328,12 +335,52 @@ jobs:
         env:
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
 
+  automerge:
+    needs: automerge-metadata
+    # always(): a skipped e2e-web two levels up would otherwise skip this job too,
+    # even though automerge-metadata (its only direct need) succeeded.
+    if: >-
+      always() &&
+      needs.automerge-metadata.result == 'success' &&
+      github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
       - name: Enable auto-merge if supported
-        if: ${{ steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor' }}
         run: |
-          gh pr merge --auto --squash "$PR_URL" \
+          set -euo pipefail
+          hold() {
+            echo "::notice::Held for a human: $1"
+            # One read of head and arming state; a gh error fails the job.
+            state="$(gh pr view "$PR_URL" --json headRefOid,autoMergeRequest --jq '"\(.headRefOid) \(.autoMergeRequest != null)"')"
+            # The PR moved on: the newer push's own runs decide, so leave its arming alone.
+            if [ "${state% *}" != "$HEAD_SHA" ]; then
+              exit 0
+            fi
+            # Disarm an auto-merge that an earlier run armed for this head.
+            if [ "${state#* }" = true ]; then
+              gh pr merge --disable-auto "$PR_URL"
+            fi
+            exit 0
+          }
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch | version-update:semver-minor) ;;
+            *) hold "update type is '${UPDATE_TYPE}'" ;;
+          esac
+          # A patch gh cannot fetch also holds: nothing merges, earlier arming is undone.
+          patch_text="$(gh pr diff "$PR_URL")" || hold "the PR diff could not be read"
+          # Read via <<< rather than a pipeline; with pipefail a grep that quits
+          # early could SIGPIPE its writer and hide the match.
+          if grep -Eq '^[+-].*dependabot/fetch-metadata@' <<< "$patch_text"; then
+            hold "it changes a dependabot/fetch-metadata pin"
+          fi
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL" \
             && echo "Auto-merge enabled" \
             || echo "::warning::gh pr merge --auto failed for $PR_URL; dependabot-auto-merge.yml may already have merged it, or this needs a human"
         env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UPDATE_TYPE: ${{ needs.automerge-metadata.outputs.update-type }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
