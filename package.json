@@ -120,7 +120,7 @@
     "webpack-bundle-analyzer": "^4.10.0"
   },
   "dependencies": {
-    "@huggingface/transformers": "^3.8.1",
+    "@huggingface/transformers": "^4.3.2",
     "franc-min": "^6.2.0",
     "mupdf": "^1.26.4",
     "pdfjs-dist": "^6.2.108",
